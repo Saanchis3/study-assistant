@@ -81,6 +81,11 @@ def upload_document(
 
     return doc
 
+@router.get("", response_model=list[DocumentOut])
+def list_documents(db: Session = Depends(get_db)):
+    return db.scalars(
+        select(Document).order_by(Document.created_at.desc())
+    ).all()
 
 @router.get("/{document_id}", response_model=DocumentOut)
 def get_document(document_id: int, db: Session = Depends(get_db)):
