@@ -1,12 +1,20 @@
 import logging
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from groq import APIError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import Card
-from app.schemas import CardOut, CardUpdate, CardVerificationOut
+from app.models import Card, Review
+from app.schemas import (
+    CardOut,
+    CardReviewOut,
+    CardReviewRequest,
+    CardUpdate,
+    CardVerificationOut,
+    DueCardOut,
+)
 from app.services.card_editing import apply_edit
 from app.services.card_verification import verify_card
 from app.services.provider_errors import (
@@ -14,11 +22,51 @@ from app.services.provider_errors import (
     classify_provider_error,
 )
 from app.services.quality_checks import flag_document
+from app.services.sm2 import calculate_sm2
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/cards", tags=["cards"])
 
+
+@router.get(
+    "/due",
+    response_model=list[DueCardOut],
+)
+def get_due_cards(
+    db: Session = Depends(get_db),
+):
+    cards = (
+        db.query(Card)
+        .filter(Card.due_at <= datetime.utcnow())
+        .order_by(Card.due_at.asc())
+        .all()
+    )
+
+    return cards
+
+@router.get("/reviews/history")
+def get_review_history(
+    db: Session = Depends(get_db),
+):
+    reviews = (
+        db.query(Review)
+        .order_by(Review.reviewed_at.desc())
+        .all()
+    )
+
+    return [
+        {
+            "id": review.id,
+            "card_id": review.card_id,
+            "rating": review.rating,
+            "response_time_ms": review.response_time_ms,
+            "interval_before": review.interval_before,
+            "ease_before": review.ease_before,
+            "reviewed_at": review.reviewed_at,
+        }
+        for review in reviews
+    ]
 
 @router.get("/{card_id}", response_model=CardOut)
 def get_card(card_id: int, db: Session = Depends(get_db)):
@@ -67,6 +115,64 @@ def delete_card(card_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     return Response(status_code=204)
+
+
+@router.post(
+    "/{card_id}/review",
+    response_model=CardReviewOut,
+)
+def review_card(
+    card_id: int,
+    review: CardReviewRequest,
+    db: Session = Depends(get_db),
+):
+    card = db.get(Card, card_id)
+
+    if not card:
+        raise HTTPException(
+            status_code=404,
+            detail="Card not found.",
+        )
+
+    # Save the previous scheduling state for review history.
+    interval_before = card.interval_days
+    ease_before = card.ease_factor
+
+    # Calculate the next spaced-repetition state.
+    result = calculate_sm2(
+        ease_factor=card.ease_factor,
+        interval_days=card.interval_days,
+        repetitions=card.repetitions,
+        rating=review.rating,
+    )
+
+    # Update the card's scheduling state.
+    card.ease_factor = result.ease_factor
+    card.interval_days = result.interval_days
+    card.repetitions = result.repetitions
+    card.due_at = result.due_at
+
+    # Save the review history.
+    review_row = Review(
+        card_id=card.id,
+        rating=review.rating,
+        response_time_ms=review.response_time_ms,
+        interval_before=interval_before,
+        ease_before=ease_before,
+    )
+
+    db.add(review_row)
+    db.commit()
+    db.refresh(card)
+
+    return CardReviewOut(
+        card_id=card.id,
+        rating=review.rating,
+        ease_factor=card.ease_factor,
+        interval_days=card.interval_days,
+        repetitions=card.repetitions,
+        due_at=card.due_at,
+    )
 
 
 @router.post(

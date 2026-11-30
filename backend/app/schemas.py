@@ -76,3 +76,29 @@ class CardVerificationOut(BaseModel):
     explanation: str
     sources: list[SourceOut] = []
     checked_at: datetime
+class CardReviewRequest(BaseModel):
+    rating: int = Field(..., description="0=Again, 2=Hard, 3=Good, 4=Easy")
+    response_time_ms: int | None = Field(default=None, ge=0)
+
+    @field_validator("rating")
+    @classmethod
+    def valid_rating(cls, v):
+        if v not in {0, 2, 3, 4}:
+            raise ValueError("Rating must be 0, 2, 3, or 4.")
+        return v
+
+
+class CardReviewOut(BaseModel):
+    card_id: int
+    rating: int
+    ease_factor: float
+    interval_days: int
+    repetitions: int
+    due_at: datetime   
+class DueCardOut(BaseModel):
+    id: int
+    question: str
+    answer: str
+    card_type: str
+    source_quote: str
+    due_at: datetime    
